@@ -200,12 +200,13 @@ UsdReader::Load(MriGeoEntityHandle &Entity)
     mergeGeos.m_Int = (keepSeparate) ? 0 : 1;
     _pluginHosts->geoReaderHost.setAttribute(Entity, MRI_GEO_READER_ATTR_MERGE_GEO, &mergeGeos);
     
-    // variables used to coordinate which model should be loaded
-    bool loadThisModel = false;
-    bool oneModelLoaded = false;
+    // variables used to coordinate which model should be loaded.
+    // First Found picks its model from the first usable mesh further down, so every prim stays a candidate.
+    bool loadThisModel = loadFirstOnly;
     ModelData* currentModelData = nullptr;
     std::vector<ModelData*> modelDataList;
     std::vector<CameraData> cameraDataList;
+    SdfPath firstFoundModelPath;
     
     for (auto primIt = range.begin(); primIt != range.end(); ++primIt)
     {
@@ -231,17 +232,11 @@ UsdReader::Load(MriGeoEntityHandle &Entity)
 
         // get this model Data
         ModelData thisModelData (*primIt, UVSet);
-        if (thisModelData)
+        if (thisModelData && !loadFirstOnly)
         {
-            if(oneModelLoaded && loadFirstOnly)
+            if(loadAll)
             {
-                // loaded one model already, so this is the second model. break now
-                break;
-            }
-
-            if(loadAll || loadFirstOnly)
-            {
-                // load this model because "All" or "First Found" is requested
+                // load this model because "All" is requested
                 loadThisModel = true;
             }
             else
@@ -313,10 +308,30 @@ UsdReader::Load(MriGeoEntityHandle &Entity)
             continue;
         }
 
+        if (loadFirstOnly)
+        {
+            if (!currentModelData)
+            {
+                // The first usable mesh decides the model: its nearest model ancestor (e.g. a component),
+                // or its top-level prim when the file has no model hierarchy.
+                UsdPrim modelPrim = *primIt;
+                while (!modelPrim.IsModel() && !modelPrim.GetParent().IsPseudoRoot())
+                    modelPrim = modelPrim.GetParent();
+
+                firstFoundModelPath = modelPrim.GetPath();
+                currentModelData = new ModelData(modelPrim, UVSet);
+                modelDataList.push_back(currentModelData);
+            }
+            else if (!path.HasPrefix(firstFoundModelPath))
+            {
+                // Traversal is depth first, so the first mesh outside the model means we've left it for good
+                break;
+            }
+        }
+
         if (currentModelData)
         {
             currentModelData->gprims.push_back(*primIt);
-            oneModelLoaded = true;
         }
 
         else {
@@ -350,6 +365,9 @@ UsdReader::Load(MriGeoEntityHandle &Entity)
     {
         _pluginHosts->geoReaderHost.setEntityType(Entity, MRI_SET_ENTITY);
     }
+
+    // Counted separately from modelCount, which counts models rather than meshes
+    bool anyGeometryLoaded = false;
 
     for (const auto& cameraData : cameraDataList)
     {
@@ -425,11 +443,11 @@ UsdReader::Load(MriGeoEntityHandle &Entity)
                                createMaterialSelectionGroups, createCustomSelectionGroups, propertyGroupName);
 
                 ValidEntity = true;
+                anyGeometryLoaded = true;
             }
             else
             {
                 _pluginHosts->geoReaderHost.trace("[%s:%d] X Could not load mesh %s", _pluginName, __LINE__, prim.GetPath().GetName().c_str());
-                --modelCount;
             }
         }
 
@@ -442,7 +460,7 @@ UsdReader::Load(MriGeoEntityHandle &Entity)
 
     MriGeoPluginResult result = MRI_GPR_SUCCEEDED;
 
-    if (modelDataList.size()==0 || modelCount == 0)
+    if (!anyGeometryLoaded)
     {
         _pluginHosts->geoReaderHost.trace("[%s:%d] No valid geometry found in %s", _pluginName, __LINE__, _fileName);
         _log.push_back("> No valid geometry found in " + std::string(_fileName));
