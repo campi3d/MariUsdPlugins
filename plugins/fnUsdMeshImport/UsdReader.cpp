@@ -37,6 +37,9 @@
 #include "pxr/base/arch/systemInfo.h"
 #include "pxr/base/tf/stringUtils.h"
 
+#include "pxr/usd/kind/registry.h"
+#include "pxr/usd/sdf/types.h"
+#include "pxr/usd/usd/modelAPI.h"
 #include "pxr/usd/usd/primRange.h"
 #include "pxr/usd/usd/stageCache.h"
 #include "pxr/usd/usd/stageCacheContext.h"
@@ -149,6 +152,7 @@ UsdReader::Load(MriGeoEntityHandle &Entity)
     bool createFaceSelectionGroups = false;
     bool createMaterialSelectionGroups = false;
     bool createCustomSelectionGroups = false;
+    std::string selectionGroupProperty;
 
     /////// GET PARAMETERS ////////
     _GetMariAttributes(Entity,
@@ -156,7 +160,7 @@ UsdReader::Load(MriGeoEntityHandle &Entity)
                        frames, frameString, requestedModelNames,
                        requestedGprimNames, UVSet, variantSelections,
                        conformToMariY, keepCentered, includeInvisible, createFaceSelectionGroups,
-                       createMaterialSelectionGroups, createCustomSelectionGroups);
+                       createMaterialSelectionGroups, createCustomSelectionGroups, selectionGroupProperty);
 
     bool loadFirstOnly = loadOption=="First Found";
     bool loadAll = loadOption=="All Models";
@@ -198,12 +202,13 @@ UsdReader::Load(MriGeoEntityHandle &Entity)
     mergeGeos.m_Int = (keepSeparate) ? 0 : 1;
     _pluginHosts->geoReaderHost.setAttribute(Entity, MRI_GEO_READER_ATTR_MERGE_GEO, &mergeGeos);
     
-    // variables used to coordinate which model should be loaded
-    bool loadThisModel = false;
-    bool oneModelLoaded = false;
+    // variables used to coordinate which model should be loaded.
+    // First Found picks its model from the first eligible mesh, so every prim starts as a candidate.
+    bool loadThisModel = loadFirstOnly;
     ModelData* currentModelData = nullptr;
     std::vector<ModelData*> modelDataList;
     std::vector<CameraData> cameraDataList;
+    SdfPath firstFoundModelPath;
     
     for (auto primIt = range.begin(); primIt != range.end(); ++primIt)
     {
@@ -229,17 +234,11 @@ UsdReader::Load(MriGeoEntityHandle &Entity)
 
         // get this model Data
         ModelData thisModelData (*primIt, UVSet);
-        if (thisModelData)
+        if (thisModelData && !loadFirstOnly)
         {
-            if(oneModelLoaded && loadFirstOnly)
+            if(loadAll)
             {
-                // loaded one model already, so this is the second model. break now
-                break;
-            }
-
-            if(loadAll || loadFirstOnly)
-            {
-                // load this model because "All" or "First Found" is requested
+                // load this model because "All" is requested
                 loadThisModel = true;
             }
             else
@@ -311,10 +310,35 @@ UsdReader::Load(MriGeoEntityHandle &Entity)
             continue;
         }
 
+        if (loadFirstOnly)
+        {
+            if (!currentModelData)
+            {
+                // Check kind directly so a model below an unkinded parent still counts.
+                UsdPrim modelPrim = *primIt;
+                while (!modelPrim.GetParent().IsPseudoRoot())
+                {
+                    TfToken kind;
+                    if (UsdModelAPI(modelPrim).GetKind(&kind) && !kind.IsEmpty() && kind != KindTokens->subcomponent)
+                        break;
+                    modelPrim = modelPrim.GetParent();
+                }
+
+                // If no kind qualified, the walk stopped at the top-level prim.
+                firstFoundModelPath = modelPrim.GetPath();
+                currentModelData = new ModelData(modelPrim, UVSet);
+                modelDataList.push_back(currentModelData);
+            }
+            else if (!path.HasPrefix(firstFoundModelPath))
+            {
+                // Traversal is depth first, so the first mesh outside the model means we've left it for good
+                break;
+            }
+        }
+
         if (currentModelData)
         {
             currentModelData->gprims.push_back(*primIt);
-            oneModelLoaded = true;
         }
 
         else {
@@ -349,11 +373,15 @@ UsdReader::Load(MriGeoEntityHandle &Entity)
         _pluginHosts->geoReaderHost.setEntityType(Entity, MRI_SET_ENTITY);
     }
 
+    // Counted separately from modelCount, which counts models rather than meshes
+    bool anyGeometryLoaded = false;
+
     for (const auto& cameraData : cameraDataList)
     {
         cameraData.MakeEntity(_pluginHosts, Entity);
     }
 
+    SelectionGroups selectionGroups;
     for (ModelData* modelData: modelDataList)
     {
         if (modelData->gprims.size()==0)
@@ -369,10 +397,7 @@ UsdReader::Load(MriGeoEntityHandle &Entity)
             _pluginHosts->geoReaderHost.createChildGeoEntity(Entity, _fileName, &childEntity);
             _pluginHosts->geoReaderHost.setEntityName(childEntity, modelData->instanceName.c_str());
 
-            entityToPopulate = childEntity; 
-
-            // Selection groups belong to a single entity, so each child starts with its own set
-            _selectionGroups.clear();
+            entityToPopulate = childEntity;
         }
 
         bool ValidEntity = false;
@@ -410,16 +435,32 @@ UsdReader::Load(MriGeoEntityHandle &Entity)
 
                 Geom.SetRightHandedWindingOrder(orientation != TfToken("leftHanded"));
 
+                // Meshes without the property, or with a non-string one, are left out of property groups
+                std::string propertyGroupName;
+                if (!selectionGroupProperty.empty())
+                {
+                    UsdAttribute propertyAttr = prim.GetAttribute(TfToken(selectionGroupProperty));
+                    if (propertyAttr && propertyAttr.GetTypeName() == SdfValueTypeNames->String)
+                        propertyAttr.Get(&propertyGroupName, UsdTimeCode::EarliestTime());
+                }
+
                 _MakeGeoEntity(Geom, entityToPopulate, handle, frames, createFaceSelectionGroups,
-                               createMaterialSelectionGroups, createCustomSelectionGroups);
+                               createMaterialSelectionGroups, createCustomSelectionGroups, propertyGroupName,
+                               selectionGroups);
 
                 ValidEntity = true;
+                anyGeometryLoaded = true;
             }
             else
             {
                 _pluginHosts->geoReaderHost.trace("[%s:%d] X Could not load mesh %s", _pluginName, __LINE__, prim.GetPath().GetName().c_str());
-                --modelCount;
             }
+        }
+
+        if (createChildren)
+        {
+            _MakePropertySelectionGroups(entityToPopulate, selectionGroups);
+            selectionGroups = {};
         }
 
         // Save on metadata file
@@ -429,9 +470,12 @@ UsdReader::Load(MriGeoEntityHandle &Entity)
         }
     }
 
+    if (!createChildren)
+        _MakePropertySelectionGroups(Entity, selectionGroups);
+
     MriGeoPluginResult result = MRI_GPR_SUCCEEDED;
 
-    if (modelDataList.size()==0 || modelCount == 0)
+    if (!anyGeometryLoaded)
     {
         _pluginHosts->geoReaderHost.trace("[%s:%d] No valid geometry found in %s", _pluginName, __LINE__, _fileName);
         _log.push_back("> No valid geometry found in " + std::string(_fileName));
@@ -497,7 +541,10 @@ UsdReader::_GetVariantSelectionsList(const std::string &variantsString, std::vec
     }
 }
 
-MriGeoPluginResult UsdReader::_MakeGeoEntity(GeoData &Geom, MriGeoEntityHandle &Entity, std::string label, const std::vector<int> &frames, bool createFaceSelectionGroups, bool createMaterialSelectionGroups, bool createCustomSelectionGroups)
+MriGeoPluginResult UsdReader::_MakeGeoEntity(GeoData &Geom, MriGeoEntityHandle &Entity, std::string label,
+                                            const std::vector<int> &frames, bool createFaceSelectionGroups,
+                                            bool createMaterialSelectionGroups, bool createCustomSelectionGroups,
+                                            const std::string &propertyGroupName, SelectionGroups &selectionGroups)
 {
     MriGeoDataHandle FaceVertexCounts{}, Vertices{}, Normals{}, VertexIndices{}, NormalIndices{};
     MriGeoDataHandle UVs{}, UVIndices{};
@@ -788,6 +835,7 @@ MriGeoPluginResult UsdReader::_MakeGeoEntity(GeoData &Geom, MriGeoEntityHandle &
 
         snprintf(pszBuffer, sizeof(pszBuffer), "Faces_%s", label.c_str());
         CHECK_RESULT(_pluginHosts->geoReaderHost.createSelectionGroup(Entity, pszBuffer, &FaceSelection));
+        selectionGroups.names.insert(pszBuffer);
         CHECK_RESULT(_pluginHosts->geoReaderHost.addFacesToSelectionGroup(Entity, FaceSelection, MeshObject, Geom.GetFaceSelectionIndices(), Geom.GetNumFaceVertexCounts()));
     }
 
@@ -800,17 +848,56 @@ MriGeoPluginResult UsdReader::_MakeGeoEntity(GeoData &Geom, MriGeoEntityHandle &
         if (!wanted)
             continue;
 
-        auto group = _selectionGroups.find(subset.groupName);
-        if (group == _selectionGroups.end())
+        auto group = selectionGroups.subsets.find(subset.groupName);
+        if (group == selectionGroups.subsets.end())
         {
             MriSelectionGroupHandle SubsetSelection;
             CHECK_RESULT(_pluginHosts->geoReaderHost.createSelectionGroup(Entity, subset.groupName.c_str(), &SubsetSelection));
-            group = _selectionGroups.emplace(subset.groupName, SubsetSelection).first;
+            group = selectionGroups.subsets.emplace(subset.groupName, SubsetSelection).first;
+            selectionGroups.names.insert(subset.groupName);
         }
         CHECK_RESULT(_pluginHosts->geoReaderHost.addFacesToSelectionGroup(Entity, group->second, MeshObject, subset.faces.data(), subset.faces.size()));
     }
 
+    // Create property groups after the entity's other group names are known.
+    if (!propertyGroupName.empty())
+        selectionGroups.propertyMeshes[propertyGroupName].push_back(MeshObject);
+
     return MRI_GPR_SUCCEEDED;
+}
+
+void UsdReader::_MakePropertySelectionGroups(MriGeoEntityHandle Entity, SelectionGroups &selectionGroups)
+{
+    for (const auto& [value, meshes] : selectionGroups.propertyMeshes)
+    {
+        std::string name = value;
+        if (selectionGroups.names.count(name))
+        {
+            const std::string baseName = value + " (Property)";
+            name = baseName;
+            for (int suffix = 2; selectionGroups.names.count(name) || selectionGroups.propertyMeshes.count(name); ++suffix)
+                name = baseName + " " + std::to_string(suffix);
+        }
+
+        MriSelectionGroupHandle group{};
+        if (_pluginHosts->geoReaderHost.createSelectionGroup(Entity, name.c_str(), &group) != MRI_GPR_SUCCEEDED)
+        {
+            _pluginHosts->geoReaderHost.trace("[%s:%d] Could not create property selection group %s", _pluginName, __LINE__, name.c_str());
+            _log.push_back("Could not create property selection group " + name + ".");
+            continue;
+        }
+        selectionGroups.names.insert(name);
+
+        for (MriGeoObjectHandle mesh : meshes)
+        {
+            // The host treats a null face list as all faces of this mesh.
+            if (_pluginHosts->geoReaderHost.addFacesToSelectionGroup(Entity, group, mesh, nullptr, 0) != MRI_GPR_SUCCEEDED)
+            {
+                _pluginHosts->geoReaderHost.trace("[%s:%d] Could not add mesh to property selection group %s", _pluginName, __LINE__, name.c_str());
+                _log.push_back("Could not add mesh to property selection group " + name + ".");
+            }
+        }
+    }
 }
 
 void
@@ -859,7 +946,8 @@ UsdReader::_GetMariAttributes(MriGeoEntityHandle &Entity,
                                     bool& includeInvisible,
                                     bool& createFaceSelectionGroups,
                                     bool& createMaterialSelectionGroups,
-                                    bool& createCustomSelectionGroups)
+                                    bool& createCustomSelectionGroups,
+                                    std::string& selectionGroupProperty)
 {
     MriAttributeValue Value;
 
@@ -986,6 +1074,13 @@ UsdReader::_GetMariAttributes(MriGeoEntityHandle &Entity,
 
     if( createCustomSelectionGroups )
         _pluginHosts->geoReaderHost.trace("%s:%d] Will create selection groups for custom geo subsets.", _pluginName, __LINE__);
+
+    // name of a string property whose values become selection groups, empty to skip
+    if( _pluginHosts->geoReaderHost.getAttribute(Entity, "Selection Group Property", &Value) == MRI_UPR_SUCCEEDED )
+        selectionGroupProperty = TfStringTrim(Value.m_pString);
+
+    if( !selectionGroupProperty.empty() )
+        _pluginHosts->geoReaderHost.trace("%s:%d] Will create selection groups from property %s.", _pluginName, __LINE__, selectionGroupProperty.c_str());
 }
 
 void

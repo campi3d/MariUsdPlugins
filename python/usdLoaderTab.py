@@ -61,6 +61,7 @@ CREATE_FACE_SELECTION_GROUP_PER_MESH_ICON = (
 # TODO Adjust those two icons
 CREATE_MATERIAL_SELECTION_GROUPS_ICON = mari.resources.createIcon("MaterialTag.svg")
 CREATE_CUSTOM_SELECTION_GROUPS_ICON = mari.resources.createIcon("USDImporterIcons_CreateFaceSelectionGroupPerMesh.svg")
+CREATE_PROPERTY_SELECTION_GROUPS_ICON = mari.resources.createIcon("Assign_SelectionGroup.svg")
 
 INCLUDE_INVISIBLE_ICON = mari.resources.createIcon("USDImporterIcons_IncludeInvisible.svg")
 KEEP_CENTERED_ICON = mari.resources.createIcon("USDImporterIcons_KeepCentered.svg")
@@ -421,7 +422,30 @@ class UsdLoaderWidget(widgets.QWidget):
         )
         checkbox_layout.addWidget(self.create_custom_selection_groups_checkbox)
 
-        options_layout.addLayout(checkbox_layout, 2, 0, 4, 0)
+        self.create_property_selection_groups_checkbox = widgets.QPushButton(CREATE_PROPERTY_SELECTION_GROUPS_ICON, "")
+        self.create_property_selection_groups_checkbox.setCheckable(True)
+        self.create_property_selection_groups_checkbox.setToolTip(
+            """Enable to create selection groups from the values of a string property on the meshes"""
+        )
+        checkbox_layout.addWidget(self.create_property_selection_groups_checkbox)
+
+        self.selection_group_property_label = widgets.QLabel("Selection Group Property")
+        self.selection_group_property_edit = widgets.QLineEdit()
+        self.selection_group_property_edit.setPlaceholderText("String property name")
+        self.selection_group_property_edit.setToolTip(
+            """Name of a string property on the meshes. One selection group is created per value.
+Meshes sharing a value end up in the same group. Meshes without the property are skipped."""
+        )
+        options_layout.addWidget(self.selection_group_property_label, 2, 0)
+        options_layout.addWidget(self.selection_group_property_edit, 2, 1)
+
+        # The property row only matters while the option is on, so keep it out of the way otherwise
+        self.selection_group_property_label.setVisible(False)
+        self.selection_group_property_edit.setVisible(False)
+        self.create_property_selection_groups_checkbox.toggled.connect(self.selection_group_property_label.setVisible)
+        self.create_property_selection_groups_checkbox.toggled.connect(self.selection_group_property_edit.setVisible)
+
+        options_layout.addLayout(checkbox_layout, 3, 0, 4, 0)
 
     def showEvent(self, event):
         """Populate option combos from Mari and load the current USD stage into the tree."""
@@ -476,6 +500,11 @@ class UsdLoaderWidget(widgets.QWidget):
             "Create Selection Groups for Custom Geo Subsets",
             self.create_custom_selection_groups_checkbox.isChecked()
         )
+        # An empty name tells the plugin to skip property selection groups
+        property_name = ""
+        if self.create_property_selection_groups_checkbox.isChecked():
+            property_name = self.selection_group_property_edit.text().strip()
+        mari.app.setGeoPluginAttribute("Selection Group Property", property_name)
 
         # Fill model names based on the tree view
         mari.app.setGeoPluginAttribute("Load", "Specified Models in Model Names")
