@@ -215,6 +215,12 @@ MriGeoPluginResult getSettings(MriUserItemHandle SettingsHandle,
     CreateCustomSelectionGroupsValue.m_Int = 0;
     pluginHosts.geoReaderHost.setAttribute(SettingsHandle, "Create Selection Groups for Custom Geo Subsets", &CreateCustomSelectionGroupsValue);
 
+    // Selection Group Property
+    MriAttributeValue SelectionGroupPropertyValue;
+    SelectionGroupPropertyValue.m_Type = MRI_ATTR_STRING;
+    SelectionGroupPropertyValue.m_pString = "";
+    pluginHosts.geoReaderHost.setAttribute(SettingsHandle, "Selection Group Property", &SelectionGroupPropertyValue);
+
     return res;
 }
 

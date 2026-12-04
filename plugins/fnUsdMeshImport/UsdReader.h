@@ -73,7 +73,8 @@ class UsdReader
                 const std::vector<int> &frames,
                 bool createFaceSelectionGroups,
                 bool createMaterialSelectionGroups,
-                bool createCustomSelectionGroups);
+                bool createCustomSelectionGroups,
+                const std::string &propertyGroupName);
         
         static void _GetFrameList(const std::string &frameString, 
                 std::vector<int> &frames);
@@ -101,7 +102,8 @@ class UsdReader
                 bool& includeInvisible,
                 bool& createFaceSelectionGroups,
                 bool& createMaterialSelectionGroups,
-                bool& createCustomSelectionGroups);
+                bool& createCustomSelectionGroups,
+                std::string& selectionGroupProperty);
 
         void _SaveMetadata(
                 MriGeoEntityHandle &Entity,

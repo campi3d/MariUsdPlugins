@@ -421,7 +421,16 @@ class UsdLoaderWidget(widgets.QWidget):
         )
         checkbox_layout.addWidget(self.create_custom_selection_groups_checkbox)
 
-        options_layout.addLayout(checkbox_layout, 2, 0, 4, 0)
+        self.selection_group_property_edit = widgets.QLineEdit()
+        self.selection_group_property_edit.setPlaceholderText("Leave empty to skip")
+        self.selection_group_property_edit.setToolTip(
+            """Name of a string property on the meshes. One selection group is created per value.
+Meshes sharing a value end up in the same group. Meshes without the property are skipped."""
+        )
+        options_layout.addWidget(widgets.QLabel("Selection Group Property"), 2, 0)
+        options_layout.addWidget(self.selection_group_property_edit, 2, 1)
+
+        options_layout.addLayout(checkbox_layout, 3, 0, 4, 0)
 
     def showEvent(self, event):
         """Populate option combos from Mari and load the current USD stage into the tree."""
@@ -476,6 +485,7 @@ class UsdLoaderWidget(widgets.QWidget):
             "Create Selection Groups for Custom Geo Subsets",
             self.create_custom_selection_groups_checkbox.isChecked()
         )
+        mari.app.setGeoPluginAttribute("Selection Group Property", self.selection_group_property_edit.text().strip())
 
         # Fill model names based on the tree view
         mari.app.setGeoPluginAttribute("Load", "Specified Models in Model Names")
