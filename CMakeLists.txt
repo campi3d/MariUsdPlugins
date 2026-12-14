@@ -78,6 +78,10 @@ add_library(
     ${CMAKE_CURRENT_LIST_DIR}/plugins/fnUsdMeshImport/MariHostConfig.h
 )
 
+if (CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    set_target_properties(USDImport PROPERTIES OUTPUT_NAME MriUSDImport)
+endif()
+
 target_include_directories(
     USDImport
     PRIVATE
