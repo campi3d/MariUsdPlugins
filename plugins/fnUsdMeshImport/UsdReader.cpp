@@ -175,6 +175,9 @@ UsdReader::Load(MriGeoEntityHandle &Entity)
                        conformToMariY, keepCentered, includeInvisible, createFaceSelectionGroups,
                        createMaterialSelectionGroups, createCustomSelectionGroups, selectionGroupProperty);
 
+    const TfToken selectionGroupName(selectionGroupProperty);
+    const bool useSelectionGroupPrimvar = TfStringStartsWith(selectionGroupProperty, "primvars:");
+
     bool loadFirstOnly = loadOption=="First Found";
     bool loadAll = loadOption=="All Models";
     bool keepSeparate = mergeOption=="Keep Models Separate";
@@ -429,11 +432,27 @@ UsdReader::Load(MriGeoEntityHandle &Entity)
 
                 Geom.SetRightHandedWindingOrder(orientation != TfToken("leftHanded"));
 
-                // Meshes without the property, or with a non-string one, are left out of property groups
                 std::string propertyGroupName;
-                if (!selectionGroupProperty.empty())
+                if (useSelectionGroupPrimvar)
                 {
-                    UsdAttribute propertyAttr = prim.GetAttribute(TfToken(selectionGroupProperty));
+                    const UsdGeomPrimvar primvar = UsdGeomPrimvarsAPI(prim).FindPrimvarWithInheritance(selectionGroupName);
+                    VtValue value;
+                    if (primvar && primvar.GetInterpolation() == UsdGeomTokens->constant &&
+                        primvar.ComputeFlattened(&value, UsdTimeCode::EarliestTime()))
+                    {
+                        if (value.IsHolding<std::string>())
+                            propertyGroupName = value.UncheckedGet<std::string>();
+                        else if (value.IsHolding<VtStringArray>())
+                        {
+                            const auto& values = value.UncheckedGet<VtStringArray>();
+                            if (values.size() == 1)
+                                propertyGroupName = values.front();
+                        }
+                    }
+                }
+                else if (!selectionGroupName.IsEmpty())
+                {
+                    UsdAttribute propertyAttr = prim.GetAttribute(selectionGroupName);
                     if (propertyAttr && propertyAttr.GetTypeName() == SdfValueTypeNames->String)
                         propertyAttr.Get(&propertyGroupName, UsdTimeCode::EarliestTime());
                 }
@@ -1069,12 +1088,12 @@ UsdReader::_GetMariAttributes(MriGeoEntityHandle &Entity,
     if( createCustomSelectionGroups )
         _pluginHosts->geoReaderHost.trace("%s:%d] Will create selection groups for custom geo subsets.", _pluginName, __LINE__);
 
-    // name of a string property whose values become selection groups, empty to skip
+    // Name of a string property or primvar whose values become selection groups, empty to skip.
     if( _pluginHosts->geoReaderHost.getAttribute(Entity, "Selection Group Property", &Value) == MRI_UPR_SUCCEEDED )
         selectionGroupProperty = TfStringTrim(Value.m_pString);
 
     if( !selectionGroupProperty.empty() )
-        _pluginHosts->geoReaderHost.trace("%s:%d] Will create selection groups from property %s.", _pluginName, __LINE__, selectionGroupProperty.c_str());
+        _pluginHosts->geoReaderHost.trace("%s:%d] Will create selection groups from %s.", _pluginName, __LINE__, selectionGroupProperty.c_str());
 }
 
 void
