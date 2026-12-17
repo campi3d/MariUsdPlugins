@@ -10,6 +10,7 @@
 #include <pxr/usd/usdGeom/camera.h>
 #include <pxr/base/tf/stringUtils.h>
 
+#include <cmath>
 #include <cstdlib>
 
 PXR_NAMESPACE_USING_DIRECTIVE
@@ -133,8 +134,9 @@ MriCameraPluginResult CameraAdapter::LoadFromFile(
     }
 
     // "StartFrame=..." and "EndFrame=..."
-    int startFrame = static_cast<int>(stage->GetStartTimeCode());
-    int endFrame = static_cast<int>(stage->GetEndTimeCode());
+    // Round inwards so a fractional range like 983.75-1146.5 doesn't add a frame outside the samples
+    int startFrame = static_cast<int>(std::ceil(stage->GetStartTimeCode()));
+    int endFrame = static_cast<int>(std::floor(stage->GetEndTimeCode()));
     if (!getIntOption(cameraHost, cameraHandle, "StartFrame", startFrame)
         || !getIntOption(cameraHost, cameraHandle, "EndFrame", endFrame))
     {
@@ -215,8 +217,8 @@ MriCameraPluginResult CameraAdapter::GetFrameRange(
     double startTimeCode = stage->GetStartTimeCode();
     double endTimeCode = stage->GetEndTimeCode();
 
-    *startFrame = static_cast<int>(startTimeCode);
-    *endFrame = static_cast<int>(endTimeCode);
+    *startFrame = static_cast<int>(std::ceil(startTimeCode));
+    *endFrame = static_cast<int>(std::floor(endTimeCode));
 
     return MRI_CAM_SUCCEEDED;
 }
