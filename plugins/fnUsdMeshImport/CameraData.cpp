@@ -33,7 +33,7 @@ namespace
     }
 }
 
-CameraData::CameraData(PXR_NS::UsdPrim const& prim) : m_prim(prim)
+CameraData::CameraData(PXR_NS::UsdPrim const& prim, UsdTimeCode time) : m_prim(prim)
 {
     // Get camera schema to read properties
     UsdGeomCamera camera(prim);
@@ -56,12 +56,12 @@ CameraData::CameraData(PXR_NS::UsdPrim const& prim) : m_prim(prim)
         const auto& xformOp = xformOps[i];
 
         // Get the matrix for this specific operation
-        m_xformOps.push_back(GfMatrix4f(xformOp.GetOpTransform(UsdTimeCode::Default().GetValue())));
+        m_xformOps.push_back(GfMatrix4f(xformOp.GetOpTransform(time)));
         m_xformOpOrder.emplace_back(xformOp.GetOpName().GetString());
     }
     
     // Compute the flattened transform for extracting camera vectors
-    UsdGeomXformCache xformCache;
+    UsdGeomXformCache xformCache(time);
     m_xform = GfMatrix4f(xformCache.GetLocalToWorldTransform(prim));
 
     // Calculate look at and up vectors from transform matrix.
@@ -69,9 +69,9 @@ CameraData::CameraData(PXR_NS::UsdPrim const& prim) : m_prim(prim)
     m_up = m_xform.GetRow3(1).GetNormalized();       // +Y is up in USD.
 
     // Get FOV from horizontal and vertical aperture and focal length.
-    camera.GetHorizontalApertureAttr().Get(&m_horizontalAperture);
-    camera.GetVerticalApertureAttr().Get(&m_verticalAperture);
-    camera.GetFocalLengthAttr().Get(&m_focalLength);
+    camera.GetHorizontalApertureAttr().Get(&m_horizontalAperture, time);
+    camera.GetVerticalApertureAttr().Get(&m_verticalAperture, time);
+    camera.GetFocalLengthAttr().Get(&m_focalLength, time);
 
     // Convert to FOV in degrees.
     // FOV = 2 * atan(aperture / (2 * focal_length)) * (180 / pi)
@@ -81,7 +81,7 @@ CameraData::CameraData(PXR_NS::UsdPrim const& prim) : m_prim(prim)
     // Get near/far clipping planes.
     // USD clipping range is in camera space units, Mari expects millimeters.
     // USD typically uses cm, so convert cm to mm.
-    camera.GetClippingRangeAttr().Get(&m_clippingRange);
+    camera.GetClippingRangeAttr().Get(&m_clippingRange, time);
 }
 
 bool CameraData::IsValidNode(UsdPrim const& prim)

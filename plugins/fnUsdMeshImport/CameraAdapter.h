@@ -38,13 +38,15 @@ public:
         std::string& messagesOut);
 
 private:
-    /// Adapt CameraData to Camera Reader API calls
+    /// Set one frame of an already created camera from CameraData
     /// \param cameraData USD camera data
+    /// \param frame Mari frame to set
     /// \param cameraHandle Handle for camera being created
     /// \param cameraHost Host functions to call
     /// \return true on success
     static bool AdaptCameraData(
         const CameraData& cameraData,
+        int frame,
         MriCameraHandle cameraHandle,
         const MriCameraReaderHostV1* cameraHost);
 };

@@ -10,6 +10,8 @@
 #include <pxr/usd/usdGeom/camera.h>
 #include <pxr/base/tf/stringUtils.h>
 
+#include <cstdlib>
+
 PXR_NAMESPACE_USING_DIRECTIVE
 
 namespace
@@ -23,6 +25,56 @@ namespace
             errorMsg += fileName;
         }
         return stage;
+    }
+
+    std::string getStringOption(const MriCameraReaderHostV1* cameraHost, MriCameraHandle cameraHandle, const char* name)
+    {
+        MriAttributeValue value{};
+        if (cameraHost->getAttribute(cameraHandle, name, &value) != MRI_UPR_SUCCEEDED
+            || value.m_Type != MRI_ATTR_STRING || !value.m_pString)
+        {
+            return std::string();
+        }
+        return TfStringTrim(value.m_pString);
+    }
+
+    /// Reads a  load option. Leaves the value untouched when the option isn't set.
+    /// Returns false if the option is set but isn't a whole number.
+    bool getIntOption(const MriCameraReaderHostV1* cameraHost, MriCameraHandle cameraHandle, const char* name, int& valueOut)
+    {
+        MriAttributeValue value{};
+        if (cameraHost->getAttribute(cameraHandle, name, &value) != MRI_UPR_SUCCEEDED)
+        {
+            return true;
+        }
+        if (value.m_Type == MRI_ATTR_INT)
+        {
+            valueOut = value.m_Int;
+            return true;
+        }
+        if (value.m_Type == MRI_ATTR_DOUBLE)
+        {
+            valueOut = static_cast<int>(value.m_Double);
+            return true;
+        }
+        if (value.m_Type != MRI_ATTR_STRING || !value.m_pString)
+        {
+            return true;
+        }
+
+        const std::string text = TfStringTrim(value.m_pString);
+        if (text.empty())
+        {
+            return true;
+        }
+        char* end = nullptr;
+        const long parsed = std::strtol(text.c_str(), &end, 10);
+        if (*end != '\0')
+        {
+            return false;
+        }
+        valueOut = static_cast<int>(parsed);
+        return true;
     }
 }
 
@@ -45,14 +97,32 @@ MriCameraPluginResult CameraAdapter::LoadFromFile(
         return MRI_CAM_FILE_OPEN_FAILED;
     }
 
-    // Find first camera in stage
+    // A "CameraPath=..." load option picks one camera, since each load call can only create a single camera
     UsdPrim cameraPrim;
-    for (const UsdPrim& prim : stage->Traverse())
+    const std::string cameraPath = getStringOption(cameraHost, cameraHandle, "CameraPath");
+
+    if (!cameraPath.empty())
     {
-        if (CameraData::IsValidNode(prim))
+        // Falling back to another camera here would silently load the wrong one
+        if (SdfPath::IsValidPathString(cameraPath))
         {
-            cameraPrim = prim;
-            break;
+            cameraPrim = stage->GetPrimAtPath(SdfPath(cameraPath));
+        }
+        if (!cameraPrim || !CameraData::IsValidNode(cameraPrim))
+        {
+            messagesOut = "No camera found at path: " + cameraPath;
+            return MRI_CAM_FAILED;
+        }
+    }
+    else
+    {
+        for (const UsdPrim& prim : stage->Traverse())
+        {
+            if (CameraData::IsValidNode(prim))
+            {
+                cameraPrim = prim;
+                break;
+            }
         }
     }
 
@@ -62,18 +132,59 @@ MriCameraPluginResult CameraAdapter::LoadFromFile(
         return MRI_CAM_FAILED;
     }
 
-    // Read camera data from USD
-    CameraData cameraData(cameraPrim);
+    // "StartFrame=..." and "EndFrame=..."
+    int startFrame = static_cast<int>(stage->GetStartTimeCode());
+    int endFrame = static_cast<int>(stage->GetEndTimeCode());
+    if (!getIntOption(cameraHost, cameraHandle, "StartFrame", startFrame)
+        || !getIntOption(cameraHost, cameraHandle, "EndFrame", endFrame))
+    {
+        messagesOut = "StartFrame and EndFrame must be whole numbers";
+        return MRI_CAM_FAILED;
+    }
+    if (endFrame < startFrame)
+    {
+        messagesOut = TfStringPrintf("EndFrame %d is before StartFrame %d", endFrame, startFrame);
+        return MRI_CAM_FAILED;
+    }
 
-    // Adapt to Camera Reader API
-    if (!AdaptCameraData(cameraData, cameraHandle, cameraHost))
+    const CameraData firstFrameData(cameraPrim, UsdTimeCode(startFrame));
+    const MriCameraType cameraType = (firstFrameData.GetProjection() == UsdGeomTokens->orthographic)
+        ? MRI_CAM_ORTHO
+        : MRI_CAM_PERSPECTIVE;
+    if (cameraHost->createCamera(cameraHandle, cameraType, firstFrameData.GetName().c_str()) != MRI_CAM_SUCCEEDED)
     {
         messagesOut = "Failed to create camera from USD data";
         return MRI_CAM_FAILED;
     }
 
-    messagesOut = "Successfully loaded camera: ";
-    messagesOut += cameraPrim.GetName().GetString();
+    // Mari frames can't be negative, so keys start at 0. Mari's FrameOffset option moves them along the timeline.
+    for (int frame = startFrame; frame <= endFrame; ++frame)
+    {
+        const CameraData cameraData(cameraPrim, UsdTimeCode(frame));
+        if (!AdaptCameraData(cameraData, frame - startFrame, cameraHandle, cameraHost))
+        {
+            messagesOut = TfStringPrintf("Failed to set camera data for frame %d", frame);
+            return MRI_CAM_FAILED;
+        }
+    }
+
+    // Set custom attributes
+    MriAttributeValue attrValue;
+
+    attrValue.m_Type = MRI_ATTR_DOUBLE;
+    attrValue.m_Double = firstFrameData.GetFocalLength();
+    cameraHost->setAttribute(cameraHandle, "USD_focalLength", &attrValue);
+
+    attrValue.m_Double = firstFrameData.GetHorizontalAperture();
+    cameraHost->setAttribute(cameraHandle, "USD_horizontalAperture", &attrValue);
+
+    attrValue.m_Double = firstFrameData.GetVerticalAperture();
+    cameraHost->setAttribute(cameraHandle, "USD_verticalAperture", &attrValue);
+
+    cameraHost->trace("[UsdCameraPlugin] Loaded camera %s, frames %d-%d\n",
+        cameraPrim.GetPath().GetText(), startFrame, endFrame);
+    messagesOut = TfStringPrintf("Successfully loaded camera: %s (frames %d-%d)",
+        cameraPrim.GetName().GetText(), startFrame, endFrame);
     return MRI_CAM_SUCCEEDED;
 }
 
@@ -107,25 +218,10 @@ MriCameraPluginResult CameraAdapter::GetFrameRange(
 
 bool CameraAdapter::AdaptCameraData(
     const CameraData& cameraData,
+    int frame,
     MriCameraHandle cameraHandle,
     const MriCameraReaderHostV1* cameraHost)
 {
-    // Determine camera type from USD projection attribute
-    TfToken projection = cameraData.GetProjection();
-    MriCameraType cameraType = (projection == UsdGeomTokens->orthographic) 
-        ? MRI_CAM_ORTHO 
-        : MRI_CAM_PERSPECTIVE;
-
-    // Create camera with name
-    std::string cameraName = cameraData.GetName();
-    if (cameraHost->createCamera(cameraHandle, cameraType, cameraName.c_str()) != MRI_CAM_SUCCEEDED)
-    {
-        return false;
-    }
-
-    // Set camera properties for frame 0 (or could iterate through animation frames)
-    const int frame = 0;
-
     // Extract position from transform matrix
     GfVec3f position = cameraData.GetPosition();
     if (cameraHost->setTranslation(cameraHandle, frame, position[0], position[1], position[2]) != MRI_CAM_SUCCEEDED)
@@ -166,19 +262,6 @@ bool CameraAdapter::AdaptCameraData(
     {
         return false;
     }
-
-    // Set custom attributes (focal length, aperture, etc.) for round-tripping
-    MriAttributeValue attrValue;
-
-    attrValue.m_Type = MRI_ATTR_DOUBLE;
-    attrValue.m_Double = cameraData.GetFocalLength();
-    cameraHost->setAttribute(cameraHandle, "USD_focalLength", &attrValue);
-
-    attrValue.m_Double = cameraData.GetHorizontalAperture();
-    cameraHost->setAttribute(cameraHandle, "USD_horizontalAperture", &attrValue);
-
-    attrValue.m_Double = cameraData.GetVerticalAperture();
-    cameraHost->setAttribute(cameraHandle, "USD_verticalAperture", &attrValue);
 
     return true;
 }

@@ -15,7 +15,8 @@ class CameraData
 public:
     /// Constructor.
     /// \param prim The USD prim.
-    explicit CameraData(PXR_NS::UsdPrim const& prim);
+    /// \param time The time to read the camera at.
+    explicit CameraData(PXR_NS::UsdPrim const& prim, PXR_NS::UsdTimeCode time = PXR_NS::UsdTimeCode::Default());
 
     /// Valid nodes are cameras.
     /// \param prim The USD prim.
