@@ -137,10 +137,13 @@ MriCameraPluginResult CameraAdapter::LoadFromFile(
     // Round inwards so a fractional range like 983.75-1146.5 doesn't add a frame outside the samples
     int startFrame = static_cast<int>(std::ceil(stage->GetStartTimeCode()));
     int endFrame = static_cast<int>(std::floor(stage->GetEndTimeCode()));
+    // "FrameOffset=..." shifts the keys along Mari's timeline, like Mari's own Alembic import
+    int frameOffset = 0;
     if (!getIntOption(cameraHost, cameraHandle, "StartFrame", startFrame)
-        || !getIntOption(cameraHost, cameraHandle, "EndFrame", endFrame))
+        || !getIntOption(cameraHost, cameraHandle, "EndFrame", endFrame)
+        || !getIntOption(cameraHost, cameraHandle, "FrameOffset", frameOffset))
     {
-        messagesOut = "StartFrame and EndFrame must be whole numbers";
+        messagesOut = "StartFrame, EndFrame and FrameOffset must be whole numbers";
         return MRI_CAM_FAILED;
     }
     if (endFrame < startFrame)
@@ -148,9 +151,10 @@ MriCameraPluginResult CameraAdapter::LoadFromFile(
         messagesOut = TfStringPrintf("EndFrame %d is before StartFrame %d", endFrame, startFrame);
         return MRI_CAM_FAILED;
     }
-    if (startFrame < 0)
+    if (startFrame + frameOffset < 0)
     {
-        messagesOut = TfStringPrintf("StartFrame %d is negative. Mari cameras can't have negative frames", startFrame);
+        messagesOut = TfStringPrintf("First frame %d is negative. Mari cameras can't have negative frames",
+            startFrame + frameOffset);
         return MRI_CAM_FAILED;
     }
 
@@ -164,11 +168,28 @@ MriCameraPluginResult CameraAdapter::LoadFromFile(
         return MRI_CAM_FAILED;
     }
 
+    // Mari only keeps positions whose frames run on from frame 0 without gaps.
+    // Holding the first frame from frame 0 up to the camera's start keeps the later ones.
+    const int firstKey = startFrame + frameOffset;
+    if (firstKey > 0)
+    {
+        if (!AdaptCameraData(firstFrameData, 0, cameraHandle, cameraHost))
+        {
+            messagesOut = "Failed to set camera data for frame 0";
+            return MRI_CAM_FAILED;
+        }
+        const GfVec3f firstPosition = firstFrameData.GetPosition();
+        for (int frame = 1; frame < firstKey; ++frame)
+        {
+            cameraHost->setTranslation(cameraHandle, frame, firstPosition[0], firstPosition[1], firstPosition[2]);
+        }
+    }
+
     // Keys keep their USD frame numbers so the camera lines up with the file's timeline
     for (int frame = startFrame; frame <= endFrame; ++frame)
     {
         const CameraData cameraData(cameraPrim, UsdTimeCode(frame));
-        if (!AdaptCameraData(cameraData, frame, cameraHandle, cameraHost))
+        if (!AdaptCameraData(cameraData, frame + frameOffset, cameraHandle, cameraHost))
         {
             messagesOut = TfStringPrintf("Failed to set camera data for frame %d", frame);
             return MRI_CAM_FAILED;
@@ -188,8 +209,8 @@ MriCameraPluginResult CameraAdapter::LoadFromFile(
     attrValue.m_Double = firstFrameData.GetVerticalAperture();
     cameraHost->setAttribute(cameraHandle, "USD_verticalAperture", &attrValue);
 
-    cameraHost->trace("[UsdCameraPlugin] Loaded camera %s, frames %d-%d\n",
-        cameraPrim.GetPath().GetText(), startFrame, endFrame);
+    cameraHost->trace("[UsdCameraPlugin] Loaded camera %s, frames %d-%d, offset %d\n",
+        cameraPrim.GetPath().GetText(), startFrame, endFrame, frameOffset);
     messagesOut = TfStringPrintf("Successfully loaded camera: %s (frames %d-%d)",
         cameraPrim.GetName().GetText(), startFrame, endFrame);
     return MRI_CAM_SUCCEEDED;
@@ -229,12 +250,7 @@ bool CameraAdapter::AdaptCameraData(
     MriCameraHandle cameraHandle,
     const MriCameraReaderHostV1* cameraHost)
 {
-    // Extract position from transform matrix
     GfVec3f position = cameraData.GetPosition();
-    if (cameraHost->setTranslation(cameraHandle, frame, position[0], position[1], position[2]) != MRI_CAM_SUCCEEDED)
-    {
-        return false;
-    }
 
     // Set look at vector (forward direction)
     GfVec3f forward = cameraData.GetForward();
@@ -247,6 +263,12 @@ bool CameraAdapter::AdaptCameraData(
     // Set up vector
     GfVec3f up = cameraData.GetUp();
     if (cameraHost->setUp(cameraHandle, frame, up[0], up[1], up[2]) != MRI_CAM_SUCCEEDED)
+    {
+        return false;
+    }
+
+    // Set after the look-at and up vectors, in case setting those resets the position
+    if (cameraHost->setTranslation(cameraHandle, frame, position[0], position[1], position[2]) != MRI_CAM_SUCCEEDED)
     {
         return false;
     }
