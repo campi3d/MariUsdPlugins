@@ -146,6 +146,11 @@ MriCameraPluginResult CameraAdapter::LoadFromFile(
         messagesOut = TfStringPrintf("EndFrame %d is before StartFrame %d", endFrame, startFrame);
         return MRI_CAM_FAILED;
     }
+    if (startFrame < 0)
+    {
+        messagesOut = TfStringPrintf("StartFrame %d is negative. Mari cameras can't have negative frames", startFrame);
+        return MRI_CAM_FAILED;
+    }
 
     const CameraData firstFrameData(cameraPrim, UsdTimeCode(startFrame));
     const MriCameraType cameraType = (firstFrameData.GetProjection() == UsdGeomTokens->orthographic)
@@ -157,11 +162,11 @@ MriCameraPluginResult CameraAdapter::LoadFromFile(
         return MRI_CAM_FAILED;
     }
 
-    // Mari frames can't be negative, so keys start at 0. Mari's FrameOffset option moves them along the timeline.
+    // Keys keep their USD frame numbers so the camera lines up with the file's timeline
     for (int frame = startFrame; frame <= endFrame; ++frame)
     {
         const CameraData cameraData(cameraPrim, UsdTimeCode(frame));
-        if (!AdaptCameraData(cameraData, frame - startFrame, cameraHandle, cameraHost))
+        if (!AdaptCameraData(cameraData, frame, cameraHandle, cameraHost))
         {
             messagesOut = TfStringPrintf("Failed to set camera data for frame %d", frame);
             return MRI_CAM_FAILED;
