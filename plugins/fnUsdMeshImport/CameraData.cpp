@@ -4,6 +4,7 @@
 
 #include "CameraData.h"
 
+#include <pxr/usd/usdGeom/metrics.h>
 #include <pxr/usd/usdGeom/xformCache.h>
 #include <pxr/usd/usdGeom/xformable.h>
 
@@ -78,10 +79,9 @@ CameraData::CameraData(PXR_NS::UsdPrim const& prim, UsdTimeCode time) : m_prim(p
     m_fovX = 2.0f * std::atan(m_horizontalAperture / (2.0f * m_focalLength)) * 180.0f / static_cast<float>(M_PI);
     m_fovY = 2.0f * std::atan(m_verticalAperture / (2.0f * m_focalLength)) * 180.0f / static_cast<float>(M_PI);
 
-    // Get near/far clipping planes.
-    // USD clipping range is in camera space units, Mari expects millimeters.
-    // USD typically uses cm, so convert cm to mm.
+    // USD clipping range is in scene units, Mari expects millimetres.
     camera.GetClippingRangeAttr().Get(&m_clippingRange, time);
+    m_clippingRange *= static_cast<float>(UsdGeomGetStageMetersPerUnit(prim.GetStage()) * 1000.0);
 }
 
 bool CameraData::IsValidNode(UsdPrim const& prim)
